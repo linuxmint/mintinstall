@@ -709,8 +709,8 @@ class Application(Gtk.Application):
                 file = try_method(args[2])
 
                 if file.query_exists(None):
-                    self.open([file], "")
-                    self.activate()
+                    self.do_open([file], 1, "")
+                    self.do_activate()
                     return 0
 
             print("MintInstall: file not found", args[2])
@@ -719,7 +719,7 @@ class Application(Gtk.Application):
             print("MintInstall: Unknown arguments", args[1:])
             sys.exit(1)
 
-        self.activate()
+        self.do_activate()
         return 0
 
     def do_open(self, files, num, hint):
