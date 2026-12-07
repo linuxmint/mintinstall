@@ -1,3 +1,11 @@
+mintinstall (8.4.4) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * mintinstall.py: Add GLib.set_prgname()
+  * mintinstall.py: Don't lose the startup id when launched a second time
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 07 Dec 2026 14:35:06 +0000
+
 mintinstall (8.4.3) adrien; urgency=medium
 
   * l10n: Update files
