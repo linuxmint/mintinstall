@@ -1,3 +1,9 @@
+mintinstall (8.4.6) adrien; urgency=medium
+
+  * l10n: Update files
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 14 Dec 2026 13:35:53 +0000
+
 mintinstall (8.4.5) adrien; urgency=medium
 
   [ Michael Webster ]
