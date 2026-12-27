@@ -50,6 +50,9 @@ MOUSE_BACK_BUTTON = 8
 #How many milliseconds between banner slides
 BANNER_TIMER = 500
 
+# Milliseconds to coalesce successive keystrokes
+SEARCH_DELAY = 60
+
 # package type combobox columns
 # index, label, icon-name, tooltip, pkginfo
 PACKAGE_TYPE_COMBO_INDEX = 0
@@ -662,6 +665,7 @@ class Application(Gtk.Application):
 
         self.one_package_idle_timer = 0
         self.installer_pulse_timer = 0
+        self.last_search_text = ""
         self.search_changed_timer = 0
         self.search_idle_timer = 0
 
@@ -1038,6 +1042,7 @@ class Application(Gtk.Application):
         self.subcat_flowbox.connect("child-activated", self.on_subcategory_selected)
 
     def refresh_cache(self):
+        self.cancel_search()
         self.refresh_cache_menuitem.set_sensitive(False)
 
         self.page_stack.set_visible_child_name(self.PAGE_GENERATING_CACHE)
@@ -1850,14 +1855,39 @@ class Application(Gtk.Application):
         if terms != "":
             self.show_search_results(terms)
 
-    def on_entry_text_changed(self, entry):
-        if self.search_changed_timer > 0:
+    def cancel_search(self):
+        if self.search_changed_timer:
             GLib.source_remove(self.search_changed_timer)
             self.search_changed_timer = 0
+        if self.search_idle_timer:
+            GLib.source_remove(self.search_idle_timer)
+            self.search_idle_timer = 0
 
-        self.search_changed_timer = GLib.timeout_add(175, self.on_search_changed, entry)
+    def on_entry_text_changed(self, entry):
+        self.cancel_search()
+        text = entry.get_text()
+        previous = self.last_search_text
+        self.last_search_text = text
+        if len(text) < 3 and self.page_stack.get_visible_child_name() == self.PAGE_SEARCHING:
+            if self.current_category is not None:
+                self.show_category(self.current_category)
+            else:
+                self.page_stack.set_visible_child_name(self.PAGE_LANDING)
+                self.back_button.set_sensitive(False)
+            return
+
+        # Start a replacement immediately, but coalesce typing and backspace.
+        delay = 0
+        if text[:-1] == previous or previous[:-1] == text:
+            delay = SEARCH_DELAY
+        self.search_changed_timer = GLib.timeout_add(delay, self.dispatch_search, entry)
+
+    def dispatch_search(self, entry):
+        self.search_changed_timer = 0
+        return self.on_search_changed(entry)
 
     def on_search_changed(self, searchentry):
+        self.cancel_search()
         terms = searchentry.get_text()
 
         if self.subsearch_toggle.get_active() and self.current_category is not None and terms == "":
@@ -1865,7 +1895,6 @@ class Application(Gtk.Application):
         elif terms != "" and len(terms) >= 3:
             self.show_search_results(terms)
 
-        self.search_changed_timer = 0
         return False
 
     def set_search_filter(self, checkmenuitem, key):
@@ -2365,6 +2394,7 @@ class Application(Gtk.Application):
         self.update_conditional_widgets()
 
     def show_category(self, category):
+        self.cancel_search()
         self.current_pkginfo = None
 
         cat_box = self.builder.get_object("box_cat_label")
@@ -2429,6 +2459,10 @@ class Application(Gtk.Application):
 
     @print_timing
     def show_search_results(self, terms):
+        self.cancel_search()
+        if self.one_package_idle_timer:
+            GLib.source_remove(self.one_package_idle_timer)
+            self.one_package_idle_timer = 0
         if not self.gui_ready:
             return False
 
@@ -2444,7 +2478,7 @@ class Application(Gtk.Application):
 
         if self.subsearch_toggle.get_active()  \
             and self.current_category is not None \
-                and self.page_stack.get_visible_child_name() == self.PAGE_LIST:
+                and self.page_stack.get_visible_child_name() in (self.PAGE_LIST, self.PAGE_SEARCHING):
             listing = self.current_category.pkginfos
         else:
             listing = self.installer.cache.values()
@@ -2461,10 +2495,6 @@ class Application(Gtk.Application):
         termsSplit = re.split(r'\W+', termsUpper)
 
         searched_packages = []
-
-        if self.search_idle_timer > 0:
-            GLib.source_remove(self.search_idle_timer)
-            self.search_idle_timer = 0
 
         search_in_summary = self.settings.get_boolean(prefs.SEARCH_IN_SUMMARY)
         search_in_description = self.settings.get_boolean(prefs.SEARCH_IN_DESCRIPTION)
@@ -2534,7 +2564,7 @@ class Application(Gtk.Application):
             else:
                 results = searched_packages
 
-            GLib.idle_add(self.on_search_results_complete, results)
+            self.on_search_results_complete(results)
             return False
 
         self.search_idle_timer = GLib.idle_add(idle_search_one_package, list(listing))
@@ -2672,28 +2702,22 @@ class Application(Gtk.Application):
         self.flowbox_applications.show_all()
 
     def idle_show_one_package(self, pkginfos, collisions):
-        try:
-            pkginfo = pkginfos.pop(0)
-        except IndexError:
+        if not pkginfos:
             self.one_package_idle_timer = 0
             return False
 
-        icon = self.get_application_icon(pkginfo, imaging.LIST_ICON_SIZE)
-
-        summary = pkginfo.get_summary()
-
-        if self.review_cache:
-            review_info = self.review_cache[pkginfo.name]
-        else:
-            review_info = None
-
-        tile = PackageTile(pkginfo, self.installer, show_package_type=True, review_info=review_info)
-        self.flowbox_applications.insert(tile, -1)
-        self.category_tiles.append(tile)
-
-        # Repeat until empty
-        if len(pkginfos) > 0:
-            return True
+        # Leave time for input and layout before the next frame.
+        start = GLib.get_monotonic_time()
+        interval, _ = self.main_window.get_frame_clock().get_refresh_info(start)
+        deadline = start + interval // 2
+        while pkginfos:
+            pkginfo = pkginfos.pop(0)
+            review_info = self.review_cache[pkginfo.name] if self.review_cache else None
+            tile = PackageTile(pkginfo, self.installer, show_package_type=True, review_info=review_info)
+            self.flowbox_applications.insert(tile, -1)
+            self.category_tiles.append(tile)
+            if pkginfos and GLib.get_monotonic_time() >= deadline:
+                return True
 
         self.reset_scroll_view(self.builder.get_object("scrolledwindow_applications"))
         self.one_package_idle_timer = 0
