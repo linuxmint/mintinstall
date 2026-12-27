@@ -1381,7 +1381,7 @@ class Application(Gtk.Application):
                 if info.name != self.banner_app_name and info.name not in self.featured_app_names:
                     if info.get_icon(imaging.FEATURED_ICON_SIZE) is not None:
                         apps.append(info)
-        apps = self.sort_packages(apps, attrgetter("installed", "score_desc", "name"))
+        apps = self.sort_packages(apps, "installed", "score_desc", "name")
         apps = apps[0:30]
         random.shuffle(apps)
 
@@ -2584,13 +2584,17 @@ class Application(Gtk.Application):
             return (string)
 
     @print_timing
-    def sort_packages(self, pkgs, key_func):
+    def sort_packages(self, pkgs, *sort_keys):
         sort_pkgs = []
-        installed_hashes = self.get_installed_package_hashes()
+        if "installed" in sort_keys:
+            installed_hashes = set(self.get_installed_package_hashes())
+        else:
+            installed_hashes = None
 
         for pkg in pkgs:
             sort_pkg = SortPackage(pkg)
-            sort_pkg.installed = pkg.pkg_hash in installed_hashes
+            if installed_hashes is not None:
+                sort_pkg.installed = pkg.pkg_hash in installed_hashes
 
             # A flatpak's 'name' may not even have the app's name in it.
             # It's better to compare by their display names
@@ -2602,7 +2606,7 @@ class Application(Gtk.Application):
 
             sort_pkgs.append(sort_pkg)
 
-        sort_pkgs.sort(key=key_func)
+        sort_pkgs.sort(key=attrgetter(*sort_keys))
 
         return [pkg.pkg for pkg in sort_pkgs]
 
@@ -2638,14 +2642,14 @@ class Application(Gtk.Application):
         if self.current_category == self.installed_category:
             # Installed category we want to show all apps even if they're 'unverified'
             apps = [info for info in pkginfos if info.refid == "" or info.refid.startswith("app")]
-            apps = self.sort_packages(apps, attrgetter("name"))
+            apps = self.sort_packages(apps, "name")
         else:
             if from_search:
                 apps = [info for info in pkginfos] # should_show_pkginfo was applied during search matching
-                apps = self.sort_packages(apps, attrgetter("unverified", "search_tier", "score_desc", "name"))
+                apps = self.sort_packages(apps, "unverified", "search_tier", "score_desc", "name")
             else:
                 apps = [info for info in pkginfos if self.should_show_pkginfo(info)]
-                apps = self.sort_packages(apps, attrgetter("unverified", "score_desc", "name"))
+                apps = self.sort_packages(apps, "unverified", "score_desc", "name")
             apps = apps[0:201]
 
         # Identify name collisions (to show more info when multiple apps have the same name)
