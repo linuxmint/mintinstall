@@ -664,6 +664,7 @@ class Application(Gtk.Application):
         self.installer_pulse_timer = 0
         self.search_changed_timer = 0
         self.search_idle_timer = 0
+        self.search_fields = {}
 
         self.action_button_signal_id = 0
         self.launch_button_signal_id = 0
@@ -1058,12 +1059,14 @@ class Application(Gtk.Application):
         self.refresh_cache()
 
     def on_appstream_changed(self, installer):
+        self.search_fields.clear()
         for tile in self.picks_tiles:
             tile.repopulate_tile()
         if self.banner_tile is not None:
             self.banner_tile.repopulate_tile()
 
     def on_installer_ready(self):
+        self.search_fields.clear()
         self.page_stack.set_visible_child_name(self.PAGE_LOADING)
         try:
             self.process_matching_packages()
@@ -2458,7 +2461,7 @@ class Application(Gtk.Application):
             self.page_stack.set_visible_child_name(self.PAGE_SEARCHING)
 
         termsUpper = terms.upper()
-        termsSplit = re.split(r'\W+', termsUpper)
+        first, *rest = re.split(r'\W+', termsUpper)
 
         searched_packages = []
 
@@ -2472,58 +2475,59 @@ class Application(Gtk.Application):
         package_type_preference = self.settings.get_string(prefs.PACKAGE_TYPE_PREFERENCE)
         hidden_packages = set()
 
-        def idle_search_one_package(pkginfos):
-            try:
-                pkginfo = pkginfos.pop(0)
-            except IndexError:
-                self.search_idle_timer = 0
-                return False
+        def search_package(pkginfo):
+            if not self.should_show_pkginfo(pkginfo):
+                return
 
+            # Reuse normalized short fields across keystrokes. Keep descriptions lazy.
             flatpak = pkginfo.pkg_hash.startswith("f")
-            is_match = False
+            fields = self.search_fields.get(pkginfo)
+            if fields is None:
+                name = pkginfo.name.upper()
+                display = pkginfo.get_display_name().upper() if flatpak else ""
+                keywords = pkginfo.get_keywords().upper()
+                summary = None
+                self.search_fields[pkginfo] = (name, display, keywords, summary)
+            else:
+                name, display, keywords, summary = fields
 
-            while True:
-                if not self.should_show_pkginfo(pkginfo):
-                    break
+            if first in name and (not rest or all(word in name for word in rest)):
+                pkginfo.search_tier = 0
+            elif flatpak and first in display and (not rest or all(word in display for word in rest)):
+                pkginfo.search_tier = 0
+            elif termsUpper in keywords:
+                pkginfo.search_tier = 50
+            else:
+                if search_in_summary and summary is None:
+                    summary = pkginfo.get_summary().upper()
+                    self.search_fields[pkginfo] = (name, display, keywords, summary)
 
-                if all(piece in pkginfo.name.upper() for piece in termsSplit):
-                    is_match = True
-                    pkginfo.search_tier = 0
-                    break
-                # pkginfo.name for flatpaks is their id (org.foo.BarMaker), which
-                # may not actually contain the app's name. In this case their display
-                # names are better. The 'name' is still checked first above, because
-                # it's static - get_display_name() may involve a lookup with appstream.
-                if flatpak and all(piece in pkginfo.get_display_name().upper() for piece in termsSplit):
-                    is_match = True
-                    pkginfo.search_tier = 0
-                    break
-
-                if termsUpper in pkginfo.get_keywords().upper():
-                    is_match = True
-                    pkginfo.search_tier = 50
-                    break
-
-                if (search_in_summary and termsUpper in pkginfo.get_summary().upper()):
-                    is_match = True
+                if search_in_summary and termsUpper in summary:
                     pkginfo.search_tier = 100
-                    break
-                if(search_in_description and termsUpper in self.installer.get_description(pkginfo, for_search=True).upper()):
-                    is_match = True
+                elif search_in_description:
+                    description = self.installer.get_description(pkginfo, for_search=True)
+                    if termsUpper not in description.upper():
+                        return
                     pkginfo.search_tier = 200
-                    break
-                break
+                else:
+                    return
 
-            if is_match:
-                searched_packages.append(pkginfo)
-                if package_type_preference == prefs.PACKAGE_TYPE_PREFERENCE_APT and not flatpak:
-                    hidden_packages.add(FLATPAK_EQUIVS.get(pkginfo.name))
-                elif package_type_preference == prefs.PACKAGE_TYPE_PREFERENCE_FLATPAK and flatpak:
-                    hidden_packages.add(DEB_EQUIVS.get(pkginfo.name))
+            searched_packages.append(pkginfo)
+            if package_type_preference == prefs.PACKAGE_TYPE_PREFERENCE_APT and not flatpak:
+                hidden_packages.add(FLATPAK_EQUIVS.get(pkginfo.name))
+            elif package_type_preference == prefs.PACKAGE_TYPE_PREFERENCE_FLATPAK and flatpak:
+                hidden_packages.add(DEB_EQUIVS.get(pkginfo.name))
 
-            # Repeat until empty
-            if len(pkginfos) > 0:
-                return True
+        def idle_search_batch(pkginfos):
+            # Leave half a frame for GTK to process input and redraw.
+            get_time = GLib.get_monotonic_time
+            start = get_time()
+            interval, _ = self.main_window.get_frame_clock().get_refresh_info(start)
+            deadline = start + interval // 2
+            for pkginfo in pkginfos:
+                search_package(pkginfo)
+                if get_time() >= deadline:
+                    return True
 
             self.search_idle_timer = 0
 
@@ -2534,10 +2538,10 @@ class Application(Gtk.Application):
             else:
                 results = searched_packages
 
-            GLib.idle_add(self.on_search_results_complete, results)
+            self.on_search_results_complete(results)
             return False
 
-        self.search_idle_timer = GLib.idle_add(idle_search_one_package, list(listing))
+        self.search_idle_timer = GLib.idle_add(idle_search_batch, iter(tuple(listing)))
 
     def on_search_results_complete(self, results):
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
